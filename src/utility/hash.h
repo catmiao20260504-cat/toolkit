@@ -1,12 +1,14 @@
 /*
  * Generic hashtable implementation, with pluggable hashing algorithms.
  *
- * Copyright (C) 1999-2020 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 1999-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
 #ifndef WX_HASHTBL_H
 #define WX_HASHTBL_H 1
+
+#include <stdint.h>
 
 /**
  * Structural definition of a generalized hashtable for keyed information
@@ -19,12 +21,12 @@ typedef struct WXHashTable {
      * The number of available slots in the entries table and the number
      * that are occupied.
      */
-    unsigned int entryCount, occupied;
+    uint32_t entryCount, occupied;
 
     /**
      * Internal mask used to generate the hash-indexing sequence.
      */
-    unsigned int tableMask;
+    uint32_t tableMask;
 
     /**
      * Allocated block of hashtable entries.  Note that this hashtable
@@ -43,7 +45,7 @@ typedef struct WXHashTable {
  * @param key The key associated with the object to be hashed.
  * @return The numeric hashcode for the given key instance.
  */
-typedef unsigned int (*WXKeyHashFn)(void *key);
+typedef uint32_t (*WXKeyHashFn)(void *key);
 
 /**
  * Comparison function for locating key matches in hashtables for use
@@ -274,11 +276,21 @@ void WXHash_Destroy(WXHashTable *table);
 
 /**
  * Convenience method for hashing null-character terminated string values.
+ * Hash is only deterministic within a process, do not persist.
  *
  * @param key The string key to be hashed.
  * @return An appropriate hashcode value for the string.
  */
-unsigned int WXHash_StrHashFn(void *key);
+uint32_t WXHash_StrHashFn(void *key);
+
+/**
+ * Original (Perl model) form of the string hashing method.  Fast and
+ * consistent but open to external replication attack.
+ *
+ * @param key The string key to be hashed.
+ * @return An appropriate hashcode value for the string.
+ */
+uint32_t WXHash_StrHashFnX(void *key);
 
 /**
  * Convenience method for comparing two null-character terminated strings
@@ -292,12 +304,22 @@ int WXHash_StrEqualsFn(void *keya, void *keyb);
 
 /**
  * Convenience method for hashing null-character terminated string values
- * without case consideration.
+ * without case consideration.  Hash is only deterministic within a process,
+ * do not persist.
  *
  * @param key The string key to be hashed.
  * @return An appropriate hashcode value for the string.
  */
-unsigned int WXHash_StrCaseHashFn(void *key);
+uint32_t WXHash_StrCaseHashFn(void *key);
+
+/**
+ * Original (Perl model) form of the case-insensitive hashing method.  Fast
+ * and consistent but open to external replication attack.
+ *
+ * @param key The string key to be hashed.
+ * @return An appropriate hashcode value for the string.
+ */
+uint32_t WXHash_StrCaseHashFnX(void *key);
 
 /**
  * Convenience method for comparing two null-character terminated strings

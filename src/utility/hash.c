@@ -1,18 +1,21 @@
 /*
  * Generic hashtable implementation, with pluggable hashing algorithms.
  *
- * Copyright (C) 1999-2020 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 1999-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
 #include <ctype.h>
+#include <stdatomic.h>
+#include <sys/random.h>
+#include <time.h>
 #include "hash.h"
 #include "mem.h"
 
 /* Internal object to represent a hashtable entry */
 struct WXHashEntry {
     /* The hashcode as computed from key, save recomputation */
-    unsigned int hashCode;
+    uint32_t hashCode;
 
     /* Associated key and object instances for the entry */
     void *key, *object;
@@ -90,7 +93,9 @@ void WXHash_Empty(WXHashTable *table) {
     table->entryCount = 0;
     table->occupied = 0;
     if (table->entries != NULL) {
-        (void) memset(table->entries, 0, table->tableMask + 1);
+        (void) memset(table->entries, 0,
+                      (((size_t) table->tableMask) + 1) *
+                                         sizeof(struct WXHashEntry));
     }
 }
 
@@ -99,8 +104,8 @@ void WXHash_Empty(WXHashTable *table) {
  * TRUE or FALSE depending on allocation outcome.
  */
 static int checkTableOccupancy(WXHashTable *table) {
-    unsigned int idx, index, jump, origMask;
     struct WXHashEntry *newEntries, *entry = NULL;
+    uint32_t idx, index, jump, origMask;
 
     /* First time caller on an empty allocated hashtable */
     if (table->entries == NULL) {
@@ -153,7 +158,7 @@ static int pushHashEntry(WXHashTable *table, void *key, void *object,
                          void **lastKey, void **lastObject,
                          WXKeyHashFn keyHashFn, WXKeyEqualsFn keyEqualsFn,
                          int replaceFlag) {
-    unsigned int index, jump, hashCode = 0;
+    uint32_t index, jump, hashCode = 0;
     struct WXHashEntry *entry = NULL;
     int firstResidualIndex;
 
@@ -289,8 +294,8 @@ int WXHash_InsertEntry(WXHashTable *table, void *key, void *object,
 static struct WXHashEntry *findEntry(WXHashTable *table, void *key,
                                      WXKeyHashFn keyHashFn,
                                      WXKeyEqualsFn keyEqualsFn) {
-    unsigned int index, jump, hashCode;
     struct WXHashEntry *entry = NULL;
+    uint32_t index, jump, hashCode;
 
     /* See if we can find the record in question */
     if (table->entries == NULL) return NULL;
@@ -426,7 +431,7 @@ int WXHash_GetFullEntry(WXHashTable *table, void *key,
 int WXHash_Duplicate(WXHashTable *dest, WXHashTable *source,
                      WXKeyDupFn keyDupFn) {
     struct WXHashEntry *srcEntry = NULL, *dstEntry = NULL;
-    unsigned int idx;
+    uint32_t idx;
 
     /* TODO - should this compact the hash? */
 
@@ -481,7 +486,7 @@ int WXHash_Duplicate(WXHashTable *dest, WXHashTable *source,
  */
 int WXHash_Scan(WXHashTable *table, WXHashEntryScanCB entryCB, void *userData) {
     struct WXHashEntry *entry = table->entries;
-    unsigned int tblSize = table->tableMask + 1;
+    uint32_t tblSize = table->tableMask + 1;
     int rc;
 
     if (entry == NULL) return 0;
@@ -499,16 +504,128 @@ int WXHash_Scan(WXHashTable *table, WXHashEntryScanCB entryCB, void *userData) {
 
 /* * * * * * * * * * * Convenience Hash Methods * * * * * * * * * * */
 
+/* 16-bytes of per-process random key data for the SipHash-1-3 algorithm */
+static _Atomic(uint64_t) procKeyA = 0;
+static _Atomic(uint64_t) procKeyB = 0;
+
+/* Fallback SplitMix64 'random' number generator */
+static uint64_t randState;
+uint64_t nextRand64() {
+    uint64_t z = (randState += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+/* Atomically initialize the keys from random data */
+static void initHashKeys() {
+    uint64_t keys[2] = { 0, 0 }, unset;
+
+    /* Attempt to init from the kernel generator without blocking */
+    if ((getrandom(keys, sizeof(keys), GRND_NONBLOCK) < 0) &&
+            (getrandom(keys, sizeof(keys), GRND_RANDOM | GRND_NONBLOCK) < 0)) {
+        randState = (uint64_t) time((time_t *) NULL);
+        keys[0] = nextRand64();
+        keys[1] = nextRand64();
+    }
+
+    /* Atomic swap against zero, only one will fully init (against A) */
+    unset = 0;
+    (void) atomic_compare_exchange_strong(&procKeyB, &unset, keys[1]);
+    unset = 0;
+    (void) atomic_compare_exchange_strong(&procKeyA, &unset, keys[0]);
+}
+
+/* SipHash algorithm elements from the reference implementation */
+
+#define ROTL(x, b) ((uint64_t) (((x) << (b)) | ((x) >> (64 - (b)))))
+
+#define SIPROUND \
+    v0 += v1; \
+    v1 = ROTL(v1, 13); \
+    v1 ^= v0; \
+    v0 = ROTL(v0, 32); \
+    v2 += v3; \
+    v3 = ROTL(v3, 16); \
+    v3 ^= v2; \
+    v0 += v3; \
+    v3 = ROTL(v3, 21); \
+    v3 ^= v0; \
+    v2 += v1; \
+    v1 = ROTL(v1, 17); \
+    v1 ^= v2; \
+    v2 = ROTL(v2, 32)
+
+/* Shared method to generate a SipHash-1-3 of null terminated string (w case) */
+static uint32_t sipHashStr(uint8_t *ptr, int ignoreCase) {
+    uint64_t keyA, keyB, v0, v1, v2, v3, word = 0, len = 0;
+    uint8_t ch;
+
+    /* Atomically key from A for single init instance */
+    if ((keyA = atomic_load(&procKeyA)) == 0) {
+        initHashKeys();
+        keyA = atomic_load(&procKeyA);
+    }
+    keyB = atomic_load(&procKeyB);
+
+    /* SipHash init constants against process random key */
+    v0 = keyA ^ 0x736F6D6570736575ULL;
+    v1 = keyB ^ 0x646F72616E646F6DULL;
+    v2 = keyA ^ 0x6C7967656E657261ULL;
+    v3 = keyB ^ 0x7465646279746573ULL;
+
+    /* Scan string, hash in chunks of 64 bits/8 bytes */
+    while (*ptr != 0) {
+        ch = (uint8_t) ((ignoreCase) ? tolower(*ptr) : *ptr);
+        word |= ((uint64_t) ch) << ((len & 0x07) * 8);
+        ptr++;
+        if (((++len) & 0x07) == 0) {
+            v3 ^= word;
+            /* CRounds = 1 */
+            SIPROUND;
+            v0 ^= word;
+            word = 0;
+        }
+    }
+
+    /* b in the reference algorithm but we need to count */
+    word |= len << 56;
+    v3 ^= word;
+    SIPROUND;
+    v0 ^= word;
+
+    /* Out length is 8 bytes, DRounds = 3 */
+    v2 ^= 0xFF;
+    SIPROUND;
+    SIPROUND;
+    SIPROUND;
+    v0 ^= v1 ^ v2 ^ v3;
+
+    return (uint32_t) (v0 ^ (v0 >> 32));
+}
+
 /**
  * Convenience method for hashing null-character terminated string values.
+ * Hash is only deterministic within a process, do not persist.
  *
  * @param key The string key to be hashed.
  * @return An appropriate hashcode value for the string.
  */
-unsigned int WXHash_StrHashFn(void *key) {
+uint32_t WXHash_StrHashFn(void *key) {
+    return sipHashStr((uint8_t *) key, FALSE);
+}
+
+/**
+ * Original (Perl model) form of the string hashing method.  Fast and
+ * consistent but open to external replication attack.
+ *
+ * @param key The string key to be hashed.
+ * @return An appropriate hashcode value for the string.
+ */
+uint32_t WXHash_StrHashFnX(void *key) {
     /* Yup, this comes straight from the Perl hashing algorithm */
     uint8_t *ptr = (uint8_t *) key;
-    unsigned int hashCode = 0;
+    uint32_t hashCode = 0;
 
     while (*ptr != 0) {
         hashCode = hashCode * 33 + *(ptr++);
@@ -538,15 +655,27 @@ int WXHash_StrEqualsFn(void *keya, void *keyb) {
 
 /**
  * Convenience method for hashing null-character terminated string values
- * without case consideration.
+ * without case consideration.  Hash is only deterministic within a process,
+ * do not persist.
  *
  * @param key The string key to be hashed.
  * @return An appropriate hashcode value for the string.
  */
-unsigned int WXHash_StrCaseHashFn(void *key) {
+uint32_t WXHash_StrCaseHashFn(void *key) {
+    return sipHashStr((uint8_t *) key, TRUE);
+}
+
+/**
+ * Original (Perl model) form of the case-insensitive hashing method.  Fast
+ * and consistent but open to external replication attack.
+ *
+ * @param key The string key to be hashed.
+ * @return An appropriate hashcode value for the string.
+ */
+uint32_t WXHash_StrCaseHashFnX(void *key) {
     /* Yup, this comes straight from the Perl hashing algorithm, except... */
     uint8_t *ptr = (uint8_t *) key;
-    unsigned int hashCode = 0;
+    uint32_t hashCode = 0;
 
     while (*ptr != 0) {
         hashCode = hashCode * 33 + tolower(*(ptr++));

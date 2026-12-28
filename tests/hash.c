@@ -17,9 +17,11 @@ int main(int argc, char **argv) {
 
     /* Snag some bits from the original JEMCC implementation */
     char bigTable[1024][64], *origKey, *origObj, *val, *cmp;
+    char bigKey[5001], bigUpperKey[5001];
     WXHashTable hashTable, dupHashTable;
     WXDictionary dict, dupDict;
     int idx, idy, isSet[1024];
+    uint32_t hashCode;
 
     /* Really fill a hashtable */
     if (!WXHash_InitTable(&hashTable, -1)) {
@@ -258,6 +260,71 @@ int main(int argc, char **argv) {
 
     WXDict_Destroy(&dict);
     WXDict_Destroy(&dupDict);
+
+    /* Test for hash reset collisions */
+    (void) WXHash_InitTable(&hashTable, -1);
+    for (idx = 0; idx < 1024; idx++) {
+        if (!WXHash_PutEntry(&hashTable, bigTable[idx], bigTable[idx],
+                             NULL, NULL, WXHash_StrHashFn,
+                             WXHash_StrEqualsFn)) {
+            (void) fprintf(stderr, "Insert failure prior to empty\n");
+            exit(1);
+        }
+    }
+    WXHash_Empty(&hashTable);
+    for (idx = 0; idx < 1024; idx++) {
+        if (WXHash_GetEntry(&hashTable, bigTable[idx], WXHash_StrHashFn,
+                            WXHash_StrEqualsFn) != NULL) {
+            (void) fprintf(stderr, "Found entry in emptied hashtable\n");
+            exit(1);
+        }
+    }
+    WXHash_Destroy(&hashTable);
+
+    /* Perl hash colliders (Ez/FY) should not collide under SipHash */
+    if ((WXHash_StrHashFn("EzEzEzEz") == WXHash_StrHashFn("FYFYFYFY")) ||
+            (WXHash_StrHashFn("EzEzEzEz") == WXHash_StrHashFn("EzFYEzFY"))) {
+        (void) fprintf(stderr, "Predictable string hash collisions found?\n");
+        exit(1);
+    }
+
+    /* Directly test the case hash (in)equality */
+    if ((WXHash_StrHashFn("Content-Type") !=
+                              WXHash_StrHashFn("Content-Type")) ||
+            (WXHash_StrCaseHashFn("Content-Type") !=
+                              WXHash_StrCaseHashFn("cONTENT-tYPE"))) {
+        (void) fprintf(stderr, "Case hash inequality?\n");
+        exit(1);
+    }
+
+    /* Verify that all characters in long strings are significant */
+    for (idx = 0; idx < 5000; idx++) {
+        bigKey[idx] = 'a' + (idx % 26);
+        bigUpperKey[idx] = 'A' + (idx % 26);
+    }
+    bigKey[5000] = bigUpperKey[5000] = '\0';
+    hashCode = WXHash_StrHashFn(bigKey);
+    if (WXHash_StrCaseHashFn(bigKey) != WXHash_StrCaseHashFn(bigUpperKey)) {
+        (void) fprintf(stderr, "Case hash inequality (long)?\n");
+        exit(1);
+    }
+    for (idx = 0; idx < 5000; idx += 500) {
+        /* Well, only every 500th byte but it gets the point across */
+        bigKey[idx]++;
+        if (WXHash_StrHashFn(bigKey) == hashCode) {
+            (void) fprintf(stderr, "Long key change made no change?\n");
+            exit(1);
+        }
+        bigKey[idx]--;
+    }
+
+    /* Just check, code relying on Perl hash consistency, X marks the spot */
+    if ((WXHash_StrHashFnX("Ez") != 2399) ||
+            (WXHash_StrHashFnX("EzEzEzEz") != WXHash_StrHashFnX("FYFYFYFY")) ||
+            (WXHash_StrCaseHashFnX("EZ") != WXHash_StrHashFnX("ez"))) {
+        (void) fprintf(stderr, "Incorrect multiplier string hash\n");
+        exit(1);
+    }
 
     (void) fprintf(stdout, "All tests passed\n");
     exit(0);
