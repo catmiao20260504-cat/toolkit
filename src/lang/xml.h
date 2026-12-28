@@ -147,6 +147,10 @@ WXMLAttribute *WXML_AllocateAttribute(WXMLElement *elmnt, const char *name,
 extern int WXML_MaxParseDepth;
 extern __thread int WXML_LocalMaxParseDepth;
 
+
+/* Similar global limit for conurrent namespaces */
+extern int WXML_MaxNamespaces;
+
 /**
  * Parse/decode XML text, returning a corresponding document representation.
  *

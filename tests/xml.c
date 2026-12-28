@@ -268,6 +268,25 @@ int main(int argc, char **argv) {
 
     (void) fprintf(stderr, "Depth limit tests complete\n");
 
+    /* Ditto for namespace overflow */
+    WXML_MaxNamespaces = 2;
+    doc = WXML_Decode("<a xmlns='u:a'><b xmlns:x='u:x'/><b xmlns:x='u:x'></b>"
+                      "<b xmlns:x='u:x'/></a>", FALSE,
+                      errorMsg, sizeof(errorMsg));
+    if (doc == NULL) {
+        (void) fprintf(stderr, "Unexpected namespace limit: %s\n", errorMsg);
+        exit(1);
+    }
+    WXML_Destroy(doc);
+    doc = WXML_Decode("<a xmlns='u:a'><b xmlns:x='u:x' xmlns:y='u:y'/></a>",
+                      FALSE, errorMsg, sizeof(errorMsg));
+    if ((doc != NULL) ||
+            (strstr(errorMsg, "maximum namespace declarations") == NULL)) {
+        (void) fprintf(stderr, "Missing namespace limit: %s\n", errorMsg);
+        exit(1);
+    }
+    WXML_MaxNamespaces = 1024;
+
     /* Non-ascii numeric character references are encoded as UTF-8 */
     doc = WXML_Decode("<a>&#x472;&#x4E1D;&#x1F600;&#128512;&#65;</a>",
                       FALSE, errorMsg, sizeof(errorMsg));

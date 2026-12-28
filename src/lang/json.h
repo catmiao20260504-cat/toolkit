@@ -68,7 +68,10 @@ typedef enum {
     WXJSONERR_OBJECT_CONTINUE = 16,
 
     /* Nesting of objects/arrays exceeds WXJSON_MaxParseDepth */
-    WXJSONERR_MAX_DEPTH_EXCEEDED = 17
+    WXJSONERR_MAX_DEPTH_EXCEEDED = 17,
+
+    /* Document is too long for the parser */
+    WXJSONERR_MAX_LENGTH_EXCEEDED = 18
 } WXJSONErrorCode;
 
 /*

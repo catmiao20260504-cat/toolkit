@@ -9,12 +9,16 @@
 #include "encoding.h"
 #include "array.h"
 #include <ctype.h>
+#include <limits.h>
 
 /* The original MiniXML was all regex, then I learned about lexical parsing */
 
 /* Arbitrary default for parsing limit, can modify from process */
 int WXML_MaxParseDepth = 255;
 __thread int WXML_LocalMaxParseDepth = 0;
+
+/* Similar, search/definition of concurrent namespaces is an N^2 match */
+int WXML_MaxNamespaces = 1024;
 
 /* These appear up front so the parser can use them... */
 
@@ -550,7 +554,7 @@ static WXMLNamespace *_assignNS(WXMLElement *elmnt, char *name,
 
 /* Tracking structure for content length/alloc assembly (depth stacked) */
 typedef struct {
-    int len, alloc;
+    int len, alloc, nsCnt;
 } ContentTracker;
 
 /**
@@ -567,8 +571,8 @@ typedef struct {
  */
 WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
                          char *errorMsg, int errorMsgLen) {
-    ContentTracker trkBlock[16], trkInit = { 0, 0 }, *trk;
-    int offset, depth = 0, maxDepth, fragLen, newLen;
+    ContentTracker trkBlock[16], trkInit = { 0, 0, 0 }, trkPop, *trk;
+    int offset, depth = 0, maxDepth, nsCount = 0, fragLen, newLen;
     WXMLElement *retval = NULL, *current = NULL;
     WXMLNamespace *ns, *dfltNs;
     WXMLAttribute *attr = NULL;
@@ -587,6 +591,13 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
 
     /* Prep for fragment tracking, most documents won't ever allocate */
     WXArray_InitLocal(&track, ContentTracker, trkBlock, 16);
+
+    /* Error on overlong documents, offsets would overflow */
+    if (strnlen(content, INT_MAX) >= INT_MAX) {
+        (void) snprintf(errorMsg, errorMsgLen,
+                        "Document exceeds maximum supported length");
+        return NULL;
+    }
 
     /* Parse away, use stack instead of recursive descent */
     *errorMsg = '\0';
@@ -661,7 +672,8 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
             lexer.lastToken.val = NULL;
             if (retval == NULL) retval = current;
             depth++;
-            if (WXArray_Push(&track, &trkInit) == NULL) goto memfail;
+            trk = (ContentTracker *) WXArray_Push(&track, &trkInit);
+            if (trk == NULL) goto memfail;
 
             /* Process the remaining tag elements (attributes) */
             lineNo = lexer.lineNumber;
@@ -702,6 +714,21 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
                             type = WXMLTK_ERROR;
                             break;
                         }
+
+                        /* Namespaces are limited to prevent match attack */
+                        if (nsCount >= WXML_MaxNamespaces) {
+                            (void) snprintf(errorMsg, errorMsgLen,
+                                            "Syntax error: maximum namespace "
+                                            "declarations exceeded (line %d)",
+                                            lexer.lineNumber);
+                            WXFree(nm);
+                            if (retval != NULL) WXML_Destroy(retval);
+                            retval = current = NULL;
+                            type = WXMLTK_ERROR;
+                            break;
+                        }
+                        nsCount++;
+                        trk->nsCnt++;
 
                         /* Hook it all together, remove identifier marker */
                         offset = (nm[5] == ':') ? 6 : 5;
@@ -780,7 +807,8 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
             if (type == WXMLTK_EMPTY_ELMNT_TAG_END) {
                 current = current->parent;
                 depth--;
-                (void) WXArray_Pop(&track, NULL);
+                (void) WXArray_Pop(&track, &trkPop);
+                nsCount -= trkPop.nsCnt;
             }
 
             /* Reset the whitespace if we aren't in element context */
@@ -860,7 +888,8 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
             /* After all that, it's pretty easy to close an element! */
             current = current->parent;
             depth--;
-            (void) WXArray_Pop(&track, NULL);
+            (void) WXArray_Pop(&track, &trkPop);
+            nsCount -= trkPop.nsCnt;
 
             /* Reset the whitespace if we aren't in element context */
             if (current == NULL) lexer.ignoreWhitespace = TRUE;
@@ -1107,7 +1136,7 @@ static char *_encodeElement(WXBuffer *buffer, WXMLElement *elmnt,
 
             /* Scan the higher namespaces for a superfluous (dup) instance */
             nsChk = ns->next;
-            while (nsChk != NULL) {
+            while ((!excludeNs) && (nsChk != NULL)) {
                 if ((strcmp(ns->prefix, nsChk->prefix) == 0) &&
                                                   (nsChk->rflags != 0)) {
                     if (strcmp(ns->href, nsChk->href) == 0) {

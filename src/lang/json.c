@@ -6,6 +6,7 @@
  * this software.
  */
 #include <ctype.h>
+#include <limits.h>
 #include "json.h"
 #include "encoding.h"
 #include "mem.h"
@@ -40,10 +41,11 @@ const char *WXJSON_GetErrorStr(WXJSONErrorCode errorCode) {
         "Syntax error: missing object property name",
         "Syntax error: missing object property/value colon separator",
         "Syntax error: bad object continuation, expecting ',' or '}'",
-        "Maximum nesting depth of objects/arrays exceeded"
+        "Maximum nesting depth of objects/arrays exceeded",
+        "Document exceeds maximum supported length"
     };
 
-    if ((errorCode < 0) || (errorCode > WXJSONERR_MAX_DEPTH_EXCEEDED)) {
+    if ((errorCode < 0) || (errorCode > WXJSONERR_MAX_LENGTH_EXCEEDED)) {
         return "Invalid/unknown parsing error code";
     }
     return errStr[errorCode];
@@ -653,6 +655,14 @@ WXJSONValue *WXJSON_Decode(const char *content) {
     /* Prepare for parsing and return */
     retval = (WXJSONValue *) WXMalloc(sizeof(WXJSONValue));
     if (retval == NULL) return NULL;
+
+    /* Bail for overlong documents, overflows offsets */
+    if (strnlen(content, INT_MAX) >= INT_MAX) {
+        retval->type = WXJSONVALUE_ERROR;
+        retval->value.error.errorCode = WXJSONERR_MAX_LENGTH_EXCEEDED;
+        retval->value.error.lineNumber = 1;
+        return retval;
+    }
     WXJSONLexerInit(&lexer, content);
 
     /* And away we go! */
