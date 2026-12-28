@@ -86,7 +86,8 @@ void WXThread_DaemonStart(const char *rootDir, const char *appName,
         (void) fprintf(stderr, "Unable to change to root directory %s: %s.\n",
                        rootDir, strerror(errno));
     }
-    (void) umask(0);
+    /* Matches pid file, nothing created here should be open to the world */
+    (void) umask(027);
 
     /* Detach all dangling filehandles */
     for (idx = sysconf(_SC_OPEN_MAX); idx >= 0; idx--) {
