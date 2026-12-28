@@ -398,6 +398,53 @@ static void testUnpack() {
        exit(1);
     }
 
+    /* Short numerics must not misalign the arguments which follow */
+    BPCK(buffer, ((uint8_t[]) { 0x3a, 0x3b }));
+    lda = 12;
+    sptr = NULL;
+    if ((WXBuffer_Unpack(&buffer, "Na*", &lda, &sptr) != NULL) ||
+            (lda != 12) || (sptr != NULL)) {
+       (void) fprintf(stderr, "ERROR: unexpected short numeric unpack\n");
+       exit(1);
+    }
+    buffer.offset = 0;
+    if ((WXBuffer_Unpack(&buffer, "(N)a*", &lda, &sptr) != NULL) ||
+            (lda != 12) || (sptr != NULL)) {
+       (void) fprintf(stderr, "ERROR: unexpected short group unpack\n");
+       exit(1);
+    }
+    BPCK(buffer, ((uint8_t[]) { 0xAC }));
+    if ((WXBuffer_Unpack(&buffer, "ya*", &lda, &sptr) != NULL) ||
+            (lda != 12) || (sptr != NULL)) {
+       (void) fprintf(stderr, "ERROR: unexpected short varint unpack\n");
+       exit(1);
+    }
+
+    /* Repeated 64-bit values and full range varints, there and back */
+    WXBuffer_Empty(&buffer);
+    llda = lldb = lldc = lldd = 0;
+    if ((WXBuffer_Pack(&buffer, "z2Y2", (uint64_t) 0x0123456789ABCDEFULL,
+                       (uint64_t) 0xFEDCBA9876543210ULL,
+                       (uint64_t) 0x123456789ABCULL,
+                       (uint64_t) 0xFFFFFFFFFFFFFFFFULL) == NULL) ||
+            (WXBuffer_Unpack(&buffer, "z2Y2", &llda, &lldb,
+                             &lldc, &lldd) == NULL) ||
+            (llda != 0x0123456789ABCDEFULL) ||
+            (lldb != 0xFEDCBA9876543210ULL) ||
+            (lldc != 0x123456789ABCULL) ||
+            (lldd != 0xFFFFFFFFFFFFFFFFULL)) {
+       (void) fprintf(stderr, "ERROR: invalid 64-bit pack/unpack\n");
+       exit(1);
+    }
+
+    /* Continuation past the 64-bit limit is an error */
+    BPCK(buffer, ((uint8_t[]) { 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+                                0x80, 0x80, 0x80, 0x80, 0x01 }));
+    if (WXBuffer_Unpack(&buffer, "Y", &llda) != NULL) {
+       (void) fprintf(stderr, "ERROR: unexpected overlong varint unpack\n");
+       exit(1);
+    }
+
     /* Byte re-positioning (x and X) */
     BPCK(buffer, ((uint8_t[]) { 0x0, 0x0, 0x0, 0x0 }));
     if (WXBuffer_Unpack(&buffer, "x22") != NULL) {
