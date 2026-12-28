@@ -663,7 +663,7 @@ static WXDBStatement *WXDBPGSQLStmt_Prepare(WXDBConnection *conn,
     cnt = 0; ptr = (char *) stmt;
     while (*ptr != '\0') if (*(ptr++) == '?') cnt++;
 
-    str = fstmt = (char *) WXMalloc(ptr - stmt + cnt * 3 + 1);
+    str = fstmt = (char *) WXMalloc(ptr - stmt + ((size_t) cnt) * 10 + 1);
     if (fstmt == NULL) {
         _dbxfMemFail(conn->lastErrorMsg);
         freeStatement(pstmt);
