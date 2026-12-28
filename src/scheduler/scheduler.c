@@ -1519,9 +1519,9 @@ static void yieldFiber(GMPS_Fiber *fbr, GMPS_ParkFn parkFn, void *parkArg) {
 static int netpoll(int32_t delay, GMPS_FiberQueue *q) {
     struct epoll_event pollEvt[64];
     uint32_t evts, events, fd;
+    uint64_t data, seq;
     GMPS_PollDesc *pd;
     int cnt, rc = 0;
-    uint64_t data;
     ssize_t idx;
 
     /* Nothing to poll before the scheduler has initialized */
@@ -1541,7 +1541,10 @@ static int netpoll(int32_t delay, GMPS_FiberQueue *q) {
         fd = (uint32_t) (data & GMPS_PD_FD_MASK);
         if ((pdTable == NULL) || (fd >= pdTableSize)) continue;
         pd = &(pdTable[fd]);
-        if (atomic_load(&(pd->seq)) != (data >> GMPS_PD_FD_BITS)) {
+        /* Note that the event only carries the low order sequence bits */
+        seq = atomic_load(&(pd->seq));
+        if ((seq == 0) ||
+                ((seq << GMPS_PD_FD_BITS) != (data & ~GMPS_PD_FD_MASK))) {
             continue;
         }
 
