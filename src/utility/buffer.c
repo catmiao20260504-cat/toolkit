@@ -348,7 +348,7 @@ static char hexchars[] = { '0', '1', '2', '3', '4', '5', '6', '7',
  *         NULL on a memory allocation failure.
  */
 static uint8_t *_pack(WXBuffer *buffer, const char *format, size_t flen,
-                      va_list *ap, int endian, int isPack) {
+                      va_list *ap, int endian, int isPack, int inGroup) {
     int actvEnd, repeatCount, brCount, grpLen, slen, blen, idx;
     char ch, token, *grpStart, *eptr;
     uint8_t *ptr, bval, hval;
@@ -483,7 +483,7 @@ static uint8_t *_pack(WXBuffer *buffer, const char *format, size_t flen,
             case '(':
                 while (repeatCount > 0) {
                     if (_pack(buffer, grpStart, grpLen, ap,
-                              actvEnd, isPack) == NULL) return NULL;
+                              actvEnd, isPack, TRUE) == NULL) return NULL;
                     repeatCount--;
                 }
                 break;
@@ -643,7 +643,11 @@ static uint8_t *_pack(WXBuffer *buffer, const char *format, size_t flen,
                 } else {
                     blen = buffer->length - buffer->offset;
                     if (repeatCount == RPT_VAR_LEN) repeatCount = blen;
-                    else if (repeatCount > blen) repeatCount = blen;
+                    else if (repeatCount > blen) {
+                        /* Skipped arguments would misalign any following */
+                        if ((flen > 0) || (inGroup)) return NULL;
+                        repeatCount = blen;
+                    }
                     ptr = buffer->buffer + buffer->offset;
                     buffer->offset += repeatCount;
                     while (repeatCount > 0) {
@@ -681,7 +685,11 @@ static uint8_t *_pack(WXBuffer *buffer, const char *format, size_t flen,
                 } else {
                     blen = (buffer->length - buffer->offset) / 2;
                     if (repeatCount == RPT_VAR_LEN) repeatCount = blen;
-                    else if (repeatCount > blen) repeatCount = blen;
+                    else if (repeatCount > blen) {
+                        /* Skipped arguments would misalign any following */
+                        if ((flen > 0) || (inGroup)) return NULL;
+                        repeatCount = blen;
+                    }
                     ptr = buffer->buffer + buffer->offset;
                     buffer->offset += repeatCount * 2;
                     while (repeatCount > 0) {
@@ -725,7 +733,11 @@ static uint8_t *_pack(WXBuffer *buffer, const char *format, size_t flen,
                 } else {
                     blen = (buffer->length - buffer->offset) / 4;
                     if (repeatCount == RPT_VAR_LEN) repeatCount = blen;
-                    else if (repeatCount > blen) repeatCount = blen;
+                    else if (repeatCount > blen) {
+                        /* Skipped arguments would misalign any following */
+                        if ((flen > 0) || (inGroup)) return NULL;
+                        repeatCount = blen;
+                    }
                     ptr = buffer->buffer + buffer->offset;
                     buffer->offset += repeatCount * 4;
                     while (repeatCount > 0) {
@@ -763,13 +775,17 @@ static uint8_t *_pack(WXBuffer *buffer, const char *format, size_t flen,
                             llval = bswap64(llval);
                         }
                         *((uint64_t *) ptr) = llval;
-                        ptr += 4;
+                        ptr += 8;
                         repeatCount--;
                     }
                 } else {
                     blen = (buffer->length - buffer->offset) / 8;
                     if (repeatCount == RPT_VAR_LEN) repeatCount = blen;
-                    else if (repeatCount > blen) repeatCount = blen;
+                    else if (repeatCount > blen) {
+                        /* Skipped arguments would misalign any following */
+                        if ((flen > 0) || (inGroup)) return NULL;
+                        repeatCount = blen;
+                    }
                     ptr = buffer->buffer + buffer->offset;
                     buffer->offset += repeatCount * 8;
                     while (repeatCount > 0) {
@@ -862,7 +878,9 @@ static uint8_t *_pack(WXBuffer *buffer, const char *format, size_t flen,
                                (buffer->offset < buffer->length)) {
                         bval = *(ptr++);
                         buffer->offset++;
-                        llval |= (bval & 0x7F) << idx;
+                        /* Too many continuations for even a 64-bit value */
+                        if (idx > 63) return NULL;
+                        llval |= ((uint64_t) (bval & 0x7F)) << idx;
                         idx += 7;
                         if ((bval & 0x80) == 0) {
                             if (token == 'y') {
@@ -874,6 +892,10 @@ static uint8_t *_pack(WXBuffer *buffer, const char *format, size_t flen,
                             if (repeatCount > 0) repeatCount--;
                         }
                     }
+
+                    /* As above, cannot continue with unfilled arguments */
+                    if ((repeatCount > 0) &&
+                            ((flen > 0) || (inGroup))) return NULL;
                 }
                 break;
         }
@@ -890,7 +912,7 @@ uint8_t *WXBuffer_Pack(WXBuffer *buffer, const char *format, ...) {
     /* Just initiate the vararg set and jump to the recursion method */
     va_start(ap, format);
     content = _pack(buffer, format, strlen(format), &ap,
-                    FMT_NATURAL_ENDIAN, TRUE);
+                    FMT_NATURAL_ENDIAN, TRUE, FALSE);
     va_end(ap);
 
     return content;
@@ -908,7 +930,7 @@ uint8_t *WXBuffer_Pack(WXBuffer *buffer, const char *format, ...) {
  */
 uint8_t *WXBuffer_VPack(WXBuffer *buffer, const char *format, va_list ap) {
     return _pack(buffer, format, strlen(format), (void *) &ap,
-                 FMT_NATURAL_ENDIAN, TRUE);
+                 FMT_NATURAL_ENDIAN, TRUE, FALSE);
 }
 
 /**
@@ -931,7 +953,7 @@ uint8_t *WXBuffer_Unpack(WXBuffer *buffer, const char *format, ...) {
     /* Just initiate the vararg set and jump to the recursion method */
     va_start(ap, format);
     content = _pack(buffer, format, strlen(format), &ap,
-                    FMT_NATURAL_ENDIAN, FALSE);
+                    FMT_NATURAL_ENDIAN, FALSE, FALSE);
     va_end(ap);
 
     return content;
@@ -949,7 +971,7 @@ uint8_t *WXBuffer_Unpack(WXBuffer *buffer, const char *format, ...) {
  */
 uint8_t *WXBuffer_VUnpack(WXBuffer *buffer, const char *format, va_list ap) {
     return _pack(buffer, format, strlen(format), (void *) &ap,
-                 FMT_NATURAL_ENDIAN, FALSE);
+                 FMT_NATURAL_ENDIAN, FALSE, FALSE);
 }
 
 /**
