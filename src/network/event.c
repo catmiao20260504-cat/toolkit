@@ -230,6 +230,10 @@ int WXEvent_RegisterEvent(WXEvent_Registry *registry, uint32_t socketHandle,
     } else {
         (void) memmove(registry->entries + idx + 1, registry->entries + idx,
                        (registry->entryCount - idx) * evtStructSize);
+#ifdef WXEVENT_USE_POLL
+        (void) memmove(registry->fds + idx + 1, registry->fds + idx,
+                       (registry->entryCount - idx) * sizeof(struct pollfd));
+#endif
     }
 
     /* And build the associated data elements */
