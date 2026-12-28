@@ -2156,7 +2156,8 @@ static WXHTTPHeader *_allocInitHeader(WXHTTPHeader *trg, uint8_t *name,
         (void) memcpy(retval->name, name, nameLen);
         retval->name[nameLen] = '\0';
     }
-    retval->nameHash = WXHash_StrCaseHashFn(retval->name);
+    /* Hashes must be the fixed/Perl forms to match the static header table */
+    retval->nameHash = WXHash_StrCaseHashFnX(retval->name);
 
     retval->valueLen = valueLen;
     if ((flags & (WXHTTP_HDR_STATIC_VALUE | WXHTTP_HDR_PREALLOC_VALUE)) != 0) {
@@ -2172,7 +2173,7 @@ static WXHTTPHeader *_allocInitHeader(WXHTTPHeader *trg, uint8_t *name,
         (void) memcpy(retval->value, value, valueLen);
         retval->value[valueLen] = '\0';
     }
-    retval->valueHash = WXHash_StrHashFn(retval->value);
+    retval->valueHash = WXHash_StrHashFnX(retval->value);
 
     /* Remove the prealloc flags */
     retval->flags = flags & 0x3f;
